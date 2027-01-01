@@ -7,6 +7,8 @@ import (
 	stderrors "errors"
 	"io"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/common/uot"
@@ -57,6 +59,11 @@ type stream struct {
 
 	isUDP      bool
 	uotRequest *uot.Request
+
+	// udpIdleTimer is guarded by mu; udpLastActive is updated atomically by
+	// both uplink and downlink UDP traffic.
+	udpIdleTimer  *time.Timer
+	udpLastActive atomic.Int64
 
 	// initialized is owned by the session read loop.
 	initialized bool
@@ -112,7 +119,12 @@ func (st *stream) close(err error) {
 		st.closed = true
 		link := st.link
 		st.link = nil
+		timer := st.udpIdleTimer
+		st.udpIdleTimer = nil
 		st.mu.Unlock()
+		if timer != nil {
+			timer.Stop()
+		}
 
 		if st.queue != nil {
 			st.queue.close()
@@ -126,6 +138,54 @@ func (st *stream) close(err error) {
 			st.dieHook()
 		}
 	})
+}
+
+func (st *stream) touchUDPActive() {
+	st.udpLastActive.Store(time.Now().UnixNano())
+}
+
+func (st *stream) startUDPIdleWatch() {
+	if st == nil || st.sess == nil {
+		return
+	}
+	timeout := st.sess.limits.UDPIdleTimeout
+	if timeout <= 0 {
+		return
+	}
+	st.mu.Lock()
+	if st.closed || st.udpIdleTimer != nil {
+		st.mu.Unlock()
+		return
+	}
+	st.udpLastActive.Store(time.Now().UnixNano())
+	st.udpIdleTimer = time.AfterFunc(timeout, st.checkUDPIdle)
+	st.mu.Unlock()
+}
+
+func (st *stream) checkUDPIdle() {
+	if st == nil || st.sess == nil {
+		return
+	}
+	timeout := st.sess.limits.UDPIdleTimeout
+	if timeout <= 0 {
+		return
+	}
+	st.mu.Lock()
+	if st.closed {
+		st.mu.Unlock()
+		return
+	}
+	idle := time.Since(time.Unix(0, st.udpLastActive.Load()))
+	if idle < timeout {
+		if st.udpIdleTimer != nil {
+			st.udpIdleTimer.Reset(timeout - idle)
+		}
+		st.mu.Unlock()
+		return
+	}
+	st.udpIdleTimer = nil
+	st.mu.Unlock()
+	st.sess.terminateStream(st, nil, true)
 }
 
 func (st *stream) result() error {
@@ -231,6 +291,9 @@ func (s *session) pumpUoTToSession(st *stream, link *transport.Link, isConnect b
 		if err != nil {
 			s.terminateStream(st, nil, true)
 			return
+		}
+		if !mb.IsEmpty() {
+			st.touchUDPActive()
 		}
 		for {
 			var b *buf.Buffer

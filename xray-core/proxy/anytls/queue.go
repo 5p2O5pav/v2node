@@ -2,17 +2,22 @@ package anytls
 
 import (
 	"sync"
+	"time"
 
 	"github.com/xtls/xray-core/common/buf"
 )
 
 const (
+	outboundControlReserveBytes = 64 * 1024
+	outboundControlReserveItems = 256
+
 	defaultMaxStreamsPerSession    = 256
 	defaultMaxStreamQueueBytes     = 128 * 1024
 	defaultMaxSessionBufferedBytes = 4 * 1024 * 1024
 	defaultMaxOutboundQueueBytes   = 2 * 1024 * 1024
 	defaultMaxQueueItems           = 256
 	defaultGlobalBufferBudgetBytes = 128 * 1024 * 1024
+	defaultUDPIdleTimeout          = 120 * time.Second
 )
 
 // Limits bounds buffering and concurrency for AnyTLS sessions. The JSON
@@ -23,6 +28,7 @@ type Limits struct {
 	MaxSessionBufferedBytes int64
 	MaxOutboundQueueBytes   int64
 	MaxQueueItems           int
+	UDPIdleTimeout          time.Duration
 }
 
 func defaultLimits() Limits {
@@ -32,6 +38,7 @@ func defaultLimits() Limits {
 		MaxSessionBufferedBytes: defaultMaxSessionBufferedBytes,
 		MaxOutboundQueueBytes:   defaultMaxOutboundQueueBytes,
 		MaxQueueItems:           defaultMaxQueueItems,
+		UDPIdleTimeout:          defaultUDPIdleTimeout,
 	}
 }
 
@@ -51,6 +58,9 @@ func (l Limits) withDefaults() Limits {
 	}
 	if l.MaxQueueItems <= 0 {
 		l.MaxQueueItems = d.MaxQueueItems
+	}
+	if l.UDPIdleTimeout <= 0 {
+		l.UDPIdleTimeout = d.UDPIdleTimeout
 	}
 	return l
 }
@@ -113,7 +123,11 @@ type queueItem interface {
 	drop()
 }
 
-// memoryQueue is a bounded, non-blocking producer / blocking consumer queue.
+// memoryQueue is a bounded queue. Inbound stream queues use non-blocking
+// tryPush; outbound data producers use pushData which applies backpressure
+// instead of tearing down healthy TCP streams when the socket is slower than
+// the data source. Control frames may use a small reserve above the data limit
+// so heartbeats/FIN/SYNACK are not blocked by full data queues.
 // Byte accounting remains charged while an item is being processed and is only
 // released by complete. close drops all queued (not in-flight) items.
 type memoryQueue struct {
@@ -126,6 +140,7 @@ type memoryQueue struct {
 	maxItem int
 	closed  bool
 	wake    chan struct{}
+	space   chan struct{}
 	reserve func(int64) bool
 	release func(int64)
 }
@@ -135,34 +150,102 @@ func newMemoryQueue(limit int64, maxItems int, reserve func(int64) bool, release
 		limit:   limit,
 		maxItem: maxItems,
 		wake:    make(chan struct{}, 1),
+		space:   make(chan struct{}),
 		reserve: reserve,
 		release: release,
 	}
 }
 
 func (q *memoryQueue) tryPush(item queueItem) bool {
+	return q.push(item, false, false)
+}
+
+// pushData blocks until capacity and memory budget are available, or the queue
+// is closed. It is used by outbound data producers for TCP backpressure.
+func (q *memoryQueue) pushData(item queueItem) bool {
+	return q.push(item, true, false)
+}
+
+// tryPushControl admits small control frames even when the data portion of the
+// queue is full, using a bounded reserve above the normal limits.
+func (q *memoryQueue) tryPushControl(item queueItem) bool {
+	return q.push(item, false, true)
+}
+
+func (q *memoryQueue) push(item queueItem, wait, control bool) bool {
 	if item == nil {
 		return true
 	}
 	n := item.queueSize()
+	for {
+		q.mu.Lock()
+		if q.closed || n > q.limit {
+			q.mu.Unlock()
+			return false
+		}
+		maxBytes := q.limit
+		maxCount := q.maxItem
+		if control {
+			maxBytes += outboundControlReserveBytes
+			if maxCount > 0 {
+				maxCount += outboundControlReserveItems
+			}
+		}
+		hasRoom := q.bytes+n <= maxBytes && (maxCount <= 0 || q.count < maxCount)
+		if hasRoom {
+			if q.reserve == nil || q.reserve(n) {
+				q.items = append(q.items, item)
+				q.bytes += n
+				q.count++
+				select {
+				case q.wake <- struct{}{}:
+				default:
+				}
+				q.mu.Unlock()
+				return true
+			}
+			if !wait {
+				q.mu.Unlock()
+				return false
+			}
+		} else if !wait {
+			q.mu.Unlock()
+			return false
+		}
+		space := q.space
+		q.mu.Unlock()
+		if space == nil {
+			return false
+		}
+		if wait {
+			timer := time.NewTimer(100 * time.Millisecond)
+			select {
+			case <-space:
+			case <-timer.C:
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		} else {
+			<-space
+		}
+	}
+}
+
+func (q *memoryQueue) wakeSpaceLocked() {
+	if q.space != nil {
+		close(q.space)
+		q.space = make(chan struct{})
+	}
+}
+
+func (q *memoryQueue) wakeSpace() {
 	q.mu.Lock()
-	if q.closed || n > q.limit || q.bytes+n > q.limit || (q.maxItem > 0 && q.count >= q.maxItem) {
-		q.mu.Unlock()
-		return false
-	}
-	if q.reserve != nil && !q.reserve(n) {
-		q.mu.Unlock()
-		return false
-	}
-	q.items = append(q.items, item)
-	q.bytes += n
-	q.count++
-	select {
-	case q.wake <- struct{}{}:
-	default:
-	}
+	q.wakeSpaceLocked()
 	q.mu.Unlock()
-	return true
 }
 
 func (q *memoryQueue) pop() (queueItem, bool) {
@@ -209,6 +292,7 @@ func (q *memoryQueue) complete(item queueItem) {
 	if q.count < 0 {
 		q.count = 0
 	}
+	q.wakeSpaceLocked()
 	q.mu.Unlock()
 	if q.release != nil {
 		q.release(n)
@@ -238,6 +322,10 @@ func (q *memoryQueue) close() {
 		q.count = 0
 	}
 	close(q.wake)
+	if q.space != nil {
+		close(q.space)
+		q.space = nil
+	}
 	q.mu.Unlock()
 
 	if q.release != nil {

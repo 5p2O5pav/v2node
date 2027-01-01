@@ -28,6 +28,7 @@ type AnyTLSServerConfig struct {
 	MaxOutboundQueueBytes   uint64   `json:"maxOutboundQueueBytes"`
 	MaxQueueItems           uint32   `json:"maxQueueItems"`
 	GlobalBufferBytes       uint64   `json:"globalBufferBytes"`
+	UDPIdleTimeout          uint32   `json:"udpIdleTimeout"` // seconds; 0 = default 120
 }
 
 func (c *AnyTLSServerConfig) Build() (proto.Message, error) {
@@ -39,6 +40,7 @@ func (c *AnyTLSServerConfig) Build() (proto.Message, error) {
 		MaxOutboundQueueBytes:   c.MaxOutboundQueueBytes,
 		MaxQueueItems:           c.MaxQueueItems,
 		GlobalBufferBytes:       c.GlobalBufferBytes,
+		UdpIdleTimeout:          c.UDPIdleTimeout,
 	}
 	if len(c.PaddingScheme) > 0 {
 		cfg.PaddingScheme = strings.Join(c.PaddingScheme, "\n")
@@ -73,6 +75,7 @@ type AnyTLSClientConfig struct {
 	MaxOutboundQueueBytes    uint64   `json:"maxOutboundQueueBytes"`
 	MaxQueueItems            uint32   `json:"maxQueueItems"`
 	GlobalBufferBytes        uint64   `json:"globalBufferBytes"`
+	UDPIdleTimeout           uint32   `json:"udpIdleTimeout"` // seconds; 0 = default 120
 }
 
 func (c *AnyTLSClientConfig) Build() (proto.Message, error) {
@@ -103,6 +106,7 @@ func (c *AnyTLSClientConfig) Build() (proto.Message, error) {
 		MaxOutboundQueueBytes:    c.MaxOutboundQueueBytes,
 		MaxQueueItems:            c.MaxQueueItems,
 		GlobalBufferBytes:        c.GlobalBufferBytes,
+		UdpIdleTimeout:           c.UDPIdleTimeout,
 	}
 	if c.MinIdleSession < 0 {
 		return nil, errors.New("ANYTLS: minIdleSession must be non-negative")

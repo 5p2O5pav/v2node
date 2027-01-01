@@ -493,7 +493,8 @@ func buildAnyTLS(nodeInfo *panel.NodeInfo, inbound *coreConf.InboundDetourConfig
 	inbound.Protocol = "anytls"
 	v := nodeInfo.Common
 	settings := &coreConf.AnyTLSServerConfig{
-		PaddingScheme: v.PaddingScheme,
+		PaddingScheme:  v.PaddingScheme,
+		UDPIdleTimeout: v.UDPIdleTimeout,
 	}
 	t := coreConf.TransportProtocol(v.Network)
 	inbound.StreamSetting = &coreConf.StreamConfig{Network: &t}

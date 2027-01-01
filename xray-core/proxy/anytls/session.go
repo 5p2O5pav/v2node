@@ -159,6 +159,9 @@ func (s *session) releaseMemory(n int64) {
 	if s.globalBudget != nil {
 		s.globalBudget.release(n)
 	}
+	if s.outq != nil {
+		s.outq.wakeSpace()
+	}
 }
 
 const serverHeartbeatTimeout = 30 * time.Second
@@ -379,6 +382,7 @@ func (s *session) initializeServerStream(ctx context.Context, st *stream, body b
 				return
 			}
 		}
+		st.startUDPIdleWatch()
 		go s.runServerUDPStream(ctx, st)
 		return
 	}
@@ -412,6 +416,9 @@ func (s *session) handlePSH(ctx context.Context, sid uint32, body buf.MultiBuffe
 		s.initializeServerStream(ctx, st, body)
 		return
 	}
+	if st.isUDP {
+		st.touchUDPActive()
+	}
 	item := newStreamItem(body)
 	if st.queue.tryPush(item) {
 		return
@@ -430,11 +437,18 @@ func (s *session) enqueueOutbound(item *outboundItem) error {
 		item.drop()
 		return errors.New("anytls: session closed")
 	}
-	if !s.outq.tryPush(item) {
+	if item.kind == outboundFrame {
+		if !s.outq.tryPushControl(item) {
+			item.drop()
+			err := errors.New("anytls: session control queue full")
+			s.close(err)
+			return err
+		}
+		return nil
+	}
+	if !s.outq.pushData(item) {
 		item.drop()
-		err := errors.New("anytls: session outbound queue full")
-		s.close(err)
-		return err
+		return errors.New("anytls: session closed")
 	}
 	return nil
 }

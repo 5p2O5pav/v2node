@@ -330,7 +330,7 @@ func TestAnyTLSUDPQueueOverflowDropsWithoutClosingStream(t *testing.T) {
 	})
 }
 
-func TestAnyTLSOutboundQueueOverflowClosesSession(t *testing.T) {
+func TestAnyTLSOutboundQueueBackpressure(t *testing.T) {
 	baseline := sharedBufferBudget.current()
 	serverConn, clientConn := stdnet.Pipe()
 	sess := &session{
@@ -349,23 +349,44 @@ func TestAnyTLSOutboundQueueOverflowClosesSession(t *testing.T) {
 		MaxOutboundQueueBytes:   16 * 1024,
 		MaxQueueItems:           32,
 	})
-	go sess.outboundLoop()
 	defer func() {
 		sess.close(nil)
 		_ = clientConn.Close()
 	}()
 
-	var lastErr error
-	for i := 0; i < 4; i++ {
-		b := buf.New()
-		b.Extend(2)
-		lastErr = sess.enqueueStreamData(1, buf.MultiBuffer{b}, false)
-		if lastErr != nil {
-			break
+	done := make(chan error, 1)
+	go func() {
+		for i := 0; i < 64; i++ {
+			b := buf.NewWithSize(4096)
+			b.Extend(2)
+			if err := sess.enqueueStreamData(1, buf.MultiBuffer{b}, false); err != nil {
+				done <- err
+				return
+			}
 		}
+		done <- nil
+	}()
+
+	select {
+	case err := <-done:
+		t.Fatalf("data producer did not apply backpressure: err=%v closed=%v", err, sess.isClosed())
+	case <-time.After(100 * time.Millisecond):
 	}
-	if lastErr == nil || !sess.isClosed() {
-		t.Fatalf("outbound overflow did not close session: err=%v closed=%v", lastErr, sess.isClosed())
+	if sess.isClosed() {
+		t.Fatal("outbound queue pressure closed the session")
+	}
+	if sess.memoryUsed() > 64*1024 {
+		t.Fatalf("session memory exceeded limit: %d", sess.memoryUsed())
+	}
+
+	sess.close(nil)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("blocked producer returned nil after session close")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("blocked producer was not released by session close")
 	}
 	waitFor(t, 3*time.Second, func() bool {
 		return sess.memoryUsed() == 0 && sharedBufferBudget.current() == baseline

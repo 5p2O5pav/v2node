@@ -23,11 +23,12 @@ type LogConfig struct {
 }
 
 type NodeConfig struct {
-	APIHost    string `mapstructure:"ApiHost"`
-	NodeID     int    `mapstructure:"NodeID"`
-	Key        string `mapstructure:"ApiKey"`
-	Timeout    int    `mapstructure:"Timeout"`
-	RetryCount *int   `mapstructure:"RetryCount"`
+	APIHost        string `mapstructure:"ApiHost"`
+	NodeID         int    `mapstructure:"NodeID"`
+	Key            string `mapstructure:"ApiKey"`
+	Timeout        int    `mapstructure:"Timeout"`
+	RetryCount     *int   `mapstructure:"RetryCount"`
+	UDPIdleTimeout uint32 `mapstructure:"UDPIdleTimeout"` // seconds for AnyTLS UDP/UoT idle reaping; 0 = default 120
 }
 
 func New() *Conf {

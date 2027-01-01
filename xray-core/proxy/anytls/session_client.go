@@ -241,6 +241,7 @@ func (s *session) openStream(ctx context.Context, target net.Destination, link *
 	}
 
 	if st.isUDP {
+		st.startUDPIdleWatch()
 		go s.runClientUDPStream(ctx, st, link)
 	} else {
 		go s.writeStreamQueueToLink(st, link)

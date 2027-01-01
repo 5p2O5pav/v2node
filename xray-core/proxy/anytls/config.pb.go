@@ -22,9 +22,10 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// Account: password-based authentication
 type Account struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Password      string                 `protobuf:"bytes,1,opt,name=password,proto3" json:"password,omitempty"`
+	Password      string                 `protobuf:"bytes,1,opt,name=password,proto3" json:"password,omitempty"` // raw password; server computes sha256
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -67,17 +68,22 @@ func (x *Account) GetPassword() string {
 }
 
 type ServerConfig struct {
-	state                   protoimpl.MessageState `protogen:"open.v1"`
-	Users                   []*protocol.User       `protobuf:"bytes,1,rep,name=users,proto3" json:"users,omitempty"`
-	PaddingScheme           string                 `protobuf:"bytes,2,opt,name=padding_scheme,json=paddingScheme,proto3" json:"padding_scheme,omitempty"`
-	MaxStreamsPerSession    uint32                 `protobuf:"varint,3,opt,name=max_streams_per_session,json=maxStreamsPerSession,proto3" json:"max_streams_per_session,omitempty"`
-	MaxStreamQueueBytes     uint64                 `protobuf:"varint,4,opt,name=max_stream_queue_bytes,json=maxStreamQueueBytes,proto3" json:"max_stream_queue_bytes,omitempty"`
-	MaxSessionBufferedBytes uint64                 `protobuf:"varint,5,opt,name=max_session_buffered_bytes,json=maxSessionBufferedBytes,proto3" json:"max_session_buffered_bytes,omitempty"`
-	MaxOutboundQueueBytes   uint64                 `protobuf:"varint,6,opt,name=max_outbound_queue_bytes,json=maxOutboundQueueBytes,proto3" json:"max_outbound_queue_bytes,omitempty"`
-	MaxQueueItems           uint32                 `protobuf:"varint,7,opt,name=max_queue_items,json=maxQueueItems,proto3" json:"max_queue_items,omitempty"`
-	GlobalBufferBytes       uint64                 `protobuf:"varint,8,opt,name=global_buffer_bytes,json=globalBufferBytes,proto3" json:"global_buffer_bytes,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Users []*protocol.User       `protobuf:"bytes,1,rep,name=users,proto3" json:"users,omitempty"`
+	// optional server padding scheme string
+	PaddingScheme string `protobuf:"bytes,2,opt,name=padding_scheme,json=paddingScheme,proto3" json:"padding_scheme,omitempty"`
+	// Optional resource limits. Zero uses the built-in safe defaults.
+	MaxStreamsPerSession    uint32 `protobuf:"varint,3,opt,name=max_streams_per_session,json=maxStreamsPerSession,proto3" json:"max_streams_per_session,omitempty"`
+	MaxStreamQueueBytes     uint64 `protobuf:"varint,4,opt,name=max_stream_queue_bytes,json=maxStreamQueueBytes,proto3" json:"max_stream_queue_bytes,omitempty"`
+	MaxSessionBufferedBytes uint64 `protobuf:"varint,5,opt,name=max_session_buffered_bytes,json=maxSessionBufferedBytes,proto3" json:"max_session_buffered_bytes,omitempty"`
+	MaxOutboundQueueBytes   uint64 `protobuf:"varint,6,opt,name=max_outbound_queue_bytes,json=maxOutboundQueueBytes,proto3" json:"max_outbound_queue_bytes,omitempty"`
+	MaxQueueItems           uint32 `protobuf:"varint,7,opt,name=max_queue_items,json=maxQueueItems,proto3" json:"max_queue_items,omitempty"`
+	GlobalBufferBytes       uint64 `protobuf:"varint,8,opt,name=global_buffer_bytes,json=globalBufferBytes,proto3" json:"global_buffer_bytes,omitempty"`
+	// Optional idle timeout for UDP/UoT streams in seconds. Zero uses the
+	// built-in default of 120 seconds.
+	UdpIdleTimeout uint32 `protobuf:"varint,9,opt,name=udp_idle_timeout,json=udpIdleTimeout,proto3" json:"udp_idle_timeout,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ServerConfig) Reset() {
@@ -166,20 +172,31 @@ func (x *ServerConfig) GetGlobalBufferBytes() uint64 {
 	return 0
 }
 
+func (x *ServerConfig) GetUdpIdleTimeout() uint32 {
+	if x != nil {
+		return x.UdpIdleTimeout
+	}
+	return 0
+}
+
 type ClientConfig struct {
 	state                    protoimpl.MessageState   `protogen:"open.v1"`
-	Server                   *protocol.ServerEndpoint `protobuf:"bytes,1,opt,name=server,proto3" json:"server,omitempty"`
-	IdleSessionCheckInterval uint32                   `protobuf:"varint,2,opt,name=idleSessionCheckInterval,proto3" json:"idleSessionCheckInterval,omitempty"`
-	IdleSessionTimeout       uint32                   `protobuf:"varint,3,opt,name=idleSessionTimeout,proto3" json:"idleSessionTimeout,omitempty"`
-	MinIdleSession           uint32                   `protobuf:"varint,4,opt,name=minIdleSession,proto3" json:"minIdleSession,omitempty"`
-	MaxStreamsPerSession     uint32                   `protobuf:"varint,5,opt,name=max_streams_per_session,json=maxStreamsPerSession,proto3" json:"max_streams_per_session,omitempty"`
-	MaxStreamQueueBytes      uint64                   `protobuf:"varint,6,opt,name=max_stream_queue_bytes,json=maxStreamQueueBytes,proto3" json:"max_stream_queue_bytes,omitempty"`
-	MaxSessionBufferedBytes  uint64                   `protobuf:"varint,7,opt,name=max_session_buffered_bytes,json=maxSessionBufferedBytes,proto3" json:"max_session_buffered_bytes,omitempty"`
-	MaxOutboundQueueBytes    uint64                   `protobuf:"varint,8,opt,name=max_outbound_queue_bytes,json=maxOutboundQueueBytes,proto3" json:"max_outbound_queue_bytes,omitempty"`
-	MaxQueueItems            uint32                   `protobuf:"varint,9,opt,name=max_queue_items,json=maxQueueItems,proto3" json:"max_queue_items,omitempty"`
-	GlobalBufferBytes        uint64                   `protobuf:"varint,10,opt,name=global_buffer_bytes,json=globalBufferBytes,proto3" json:"global_buffer_bytes,omitempty"`
-	unknownFields            protoimpl.UnknownFields
-	sizeCache                protoimpl.SizeCache
+	Server                   *protocol.ServerEndpoint `protobuf:"bytes,1,opt,name=server,proto3" json:"server,omitempty"`                                      // 单个服务器地址，不使用列表
+	IdleSessionCheckInterval uint32                   `protobuf:"varint,2,opt,name=idleSessionCheckInterval,proto3" json:"idleSessionCheckInterval,omitempty"` // optional, seconds
+	IdleSessionTimeout       uint32                   `protobuf:"varint,3,opt,name=idleSessionTimeout,proto3" json:"idleSessionTimeout,omitempty"`             // optional, seconds
+	MinIdleSession           uint32                   `protobuf:"varint,4,opt,name=minIdleSession,proto3" json:"minIdleSession,omitempty"`                     // optional
+	// Optional resource limits. Zero uses the built-in safe defaults.
+	MaxStreamsPerSession    uint32 `protobuf:"varint,5,opt,name=max_streams_per_session,json=maxStreamsPerSession,proto3" json:"max_streams_per_session,omitempty"`
+	MaxStreamQueueBytes     uint64 `protobuf:"varint,6,opt,name=max_stream_queue_bytes,json=maxStreamQueueBytes,proto3" json:"max_stream_queue_bytes,omitempty"`
+	MaxSessionBufferedBytes uint64 `protobuf:"varint,7,opt,name=max_session_buffered_bytes,json=maxSessionBufferedBytes,proto3" json:"max_session_buffered_bytes,omitempty"`
+	MaxOutboundQueueBytes   uint64 `protobuf:"varint,8,opt,name=max_outbound_queue_bytes,json=maxOutboundQueueBytes,proto3" json:"max_outbound_queue_bytes,omitempty"`
+	MaxQueueItems           uint32 `protobuf:"varint,9,opt,name=max_queue_items,json=maxQueueItems,proto3" json:"max_queue_items,omitempty"`
+	GlobalBufferBytes       uint64 `protobuf:"varint,10,opt,name=global_buffer_bytes,json=globalBufferBytes,proto3" json:"global_buffer_bytes,omitempty"`
+	// Optional idle timeout for UDP/UoT streams in seconds. Zero uses the
+	// built-in default of 120 seconds.
+	UdpIdleTimeout uint32 `protobuf:"varint,11,opt,name=udp_idle_timeout,json=udpIdleTimeout,proto3" json:"udp_idle_timeout,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ClientConfig) Reset() {
@@ -282,13 +299,20 @@ func (x *ClientConfig) GetGlobalBufferBytes() uint64 {
 	return 0
 }
 
+func (x *ClientConfig) GetUdpIdleTimeout() uint32 {
+	if x != nil {
+		return x.UdpIdleTimeout
+	}
+	return 0
+}
+
 var File_proxy_anytls_config_proto protoreflect.FileDescriptor
 
 const file_proxy_anytls_config_proto_rawDesc = "" +
 	"\n" +
 	"\x19proxy/anytls/config.proto\x12\x11xray.proxy.anytls\x1a\x1acommon/protocol/user.proto\x1a!common/protocol/server_spec.proto\"%\n" +
 	"\aAccount\x12\x1a\n" +
-	"\bpassword\x18\x01 \x01(\tR\bpassword\"\xa1\x03\n" +
+	"\bpassword\x18\x01 \x01(\tR\bpassword\"\xcb\x03\n" +
 	"\fServerConfig\x120\n" +
 	"\x05users\x18\x01 \x03(\v2\x1a.xray.common.protocol.UserR\x05users\x12%\n" +
 	"\x0epadding_scheme\x18\x02 \x01(\tR\rpaddingScheme\x125\n" +
@@ -297,7 +321,8 @@ const file_proxy_anytls_config_proto_rawDesc = "" +
 	"\x1amax_session_buffered_bytes\x18\x05 \x01(\x04R\x17maxSessionBufferedBytes\x127\n" +
 	"\x18max_outbound_queue_bytes\x18\x06 \x01(\x04R\x15maxOutboundQueueBytes\x12&\n" +
 	"\x0fmax_queue_items\x18\a \x01(\rR\rmaxQueueItems\x12.\n" +
-	"\x13global_buffer_bytes\x18\b \x01(\x04R\x11globalBufferBytes\"\x9a\x04\n" +
+	"\x13global_buffer_bytes\x18\b \x01(\x04R\x11globalBufferBytes\x12(\n" +
+	"\x10udp_idle_timeout\x18\t \x01(\rR\x0eudpIdleTimeout\"\xc4\x04\n" +
 	"\fClientConfig\x12<\n" +
 	"\x06server\x18\x01 \x01(\v2$.xray.common.protocol.ServerEndpointR\x06server\x12:\n" +
 	"\x18idleSessionCheckInterval\x18\x02 \x01(\rR\x18idleSessionCheckInterval\x12.\n" +
@@ -309,7 +334,8 @@ const file_proxy_anytls_config_proto_rawDesc = "" +
 	"\x18max_outbound_queue_bytes\x18\b \x01(\x04R\x15maxOutboundQueueBytes\x12&\n" +
 	"\x0fmax_queue_items\x18\t \x01(\rR\rmaxQueueItems\x12.\n" +
 	"\x13global_buffer_bytes\x18\n" +
-	" \x01(\x04R\x11globalBufferBytesBU\n" +
+	" \x01(\x04R\x11globalBufferBytes\x12(\n" +
+	"\x10udp_idle_timeout\x18\v \x01(\rR\x0eudpIdleTimeoutBU\n" +
 	"\x15com.xray.proxy.anytlsP\x01Z&github.com/xtls/xray-core/proxy/anytls\xaa\x02\x11Xray.Proxy.AnyTLSb\x06proto3"
 
 var (

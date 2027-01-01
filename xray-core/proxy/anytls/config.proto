@@ -25,6 +25,9 @@ message ServerConfig {
   uint64 max_outbound_queue_bytes = 6;
   uint32 max_queue_items = 7;
   uint64 global_buffer_bytes = 8;
+  // Optional idle timeout for UDP/UoT streams in seconds. Zero uses the
+  // built-in default of 120 seconds.
+  uint32 udp_idle_timeout = 9;
 }
 
 message ClientConfig {
@@ -39,4 +42,7 @@ message ClientConfig {
   uint64 max_outbound_queue_bytes = 8;
   uint32 max_queue_items = 9;
   uint64 global_buffer_bytes = 10;
+  // Optional idle timeout for UDP/UoT streams in seconds. Zero uses the
+  // built-in default of 120 seconds.
+  uint32 udp_idle_timeout = 11;
 }

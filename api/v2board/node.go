@@ -55,7 +55,8 @@ type CommonNode struct {
 	CongestionControl string `json:"congestion_control"`
 	ZeroRTTHandshake  bool   `json:"zero_rtt_handshake"`
 	//anytls
-	PaddingScheme []string `json:"padding_scheme,omitempty"`
+	PaddingScheme  []string `json:"padding_scheme,omitempty"`
+	UDPIdleTimeout uint32   `json:"udp_idle_timeout,omitempty"`
 	//hysteria hysteria2
 	UpMbps                  int    `json:"up_mbps"`
 	DownMbps                int    `json:"down_mbps"`
@@ -203,6 +204,9 @@ func (c *Client) GetNodeInfo(ctx context.Context) (node *NodeInfo, err error) {
 	if cm.CertInfo.CertMode == "remote" {
 		cm.CertInfo.TlsCert = cm.TlsSettings.TlsCert
 		cm.CertInfo.TlsKey = cm.TlsSettings.TlsKey
+	}
+	if c.udpIdleTimeout > 0 {
+		cm.UDPIdleTimeout = c.udpIdleTimeout
 	}
 	// set interval
 	node.PushInterval = intervalToTime(cm.BaseConfig.PushInterval)

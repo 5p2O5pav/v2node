@@ -57,6 +57,7 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 			MaxSessionBufferedBytes: int64(config.GetMaxSessionBufferedBytes()),
 			MaxOutboundQueueBytes:   int64(config.GetMaxOutboundQueueBytes()),
 			MaxQueueItems:           int(config.GetMaxQueueItems()),
+			UDPIdleTimeout:          time.Duration(config.GetUdpIdleTimeout()) * time.Second,
 		},
 		budget: newGlobalBudget(config.GetGlobalBufferBytes()),
 	}

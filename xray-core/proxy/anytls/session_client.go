@@ -18,6 +18,17 @@ var synAckTimeout = 3 * time.Second
 // writePacketWithPadding consumes frames and guarantees all owned buffers are
 // released on every return path.
 func (s *session) writePacketWithPadding(packetIndex uint32, frames buf.MultiBuffer) error {
+	scheme := s.currentPaddingScheme()
+	var pktSizes []int
+	if scheme != nil && packetIndex < scheme.stop {
+		pktSizes = scheme.GenerateRecordPayloadSizes(packetIndex)
+	}
+	return s.writePacketWithSizes(frames, pktSizes)
+}
+
+// writePacketWithSizes consumes frames and guarantees all owned buffers are
+// released on every return path.
+func (s *session) writePacketWithSizes(frames buf.MultiBuffer, pktSizes []int) error {
 	if frames.IsEmpty() {
 		return nil
 	}
@@ -28,11 +39,6 @@ func (s *session) writePacketWithPadding(packetIndex uint32, frames buf.MultiBuf
 		}
 	}()
 
-	scheme := s.currentPaddingScheme()
-	var pktSizes []int
-	if scheme != nil && packetIndex < scheme.stop {
-		pktSizes = scheme.GenerateRecordPayloadSizes(packetIndex)
-	}
 	if len(pktSizes) == 0 {
 		owned := b
 		b = nil

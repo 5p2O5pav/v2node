@@ -21,6 +21,11 @@ import (
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
+const (
+	serverPaddingBudgetBytes = 64 << 10
+	serverPaddingSizeIndex   = 2
+)
+
 type session struct {
 	isClient bool
 	conn     stat.Connection
@@ -42,14 +47,16 @@ type session struct {
 	closeErr    error
 	seq         uint64
 
-	server           *Server
-	dispatcher       routing.Dispatcher
-	handshakeDone    bool
-	clientPaddingMD5 string
-	noTLS            bool
-	idleMu           sync.Mutex
-	lastReadTime     time.Time
-	connectionIdle   time.Duration
+	server              *Server
+	dispatcher          routing.Dispatcher
+	handshakeDone       bool
+	clientPaddingMD5    string
+	clientServerPadding bool
+	serverPaddingBudget int64
+	noTLS               bool
+	idleMu              sync.Mutex
+	lastReadTime        time.Time
+	connectionIdle      time.Duration
 
 	client       *Client
 	nextSID      atomic.Uint32
@@ -103,6 +110,7 @@ func (i *outboundItem) drop() {
 
 func (s *session) initResources(limits Limits) {
 	s.limits = limits.withDefaults()
+	s.serverPaddingBudget = serverPaddingBudgetBytes
 	s.memLimit = s.limits.MaxSessionBufferedBytes
 	if s.globalBudget == nil {
 		s.globalBudget = sharedBufferBudget
@@ -579,7 +587,96 @@ func (s *session) writePSHFrame(sid uint32, payload buf.MultiBuffer, pad bool) e
 			}
 		}
 	}
+	if pad && !s.isClient && s.clientServerPadding && s.handshakeDone {
+		handled, err := s.writeServerResponsePadding(sid, payload)
+		if err != nil {
+			return err
+		}
+		if handled {
+			return nil
+		}
+	}
 	return s.writePSHUnpadded(sid, payload)
+}
+
+func validServerPaddingSizes(sizes []int) bool {
+	if len(sizes) == 0 {
+		return false
+	}
+	for _, size := range sizes {
+		if size == CheckMark {
+			continue
+		}
+		if size <= 7 || size >= 8192 {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *session) serverResponsePaddingSizes() []int {
+	if scheme := s.currentPaddingScheme(); scheme != nil {
+		if sizes := scheme.GenerateRecordPayloadSizes(serverPaddingSizeIndex); validServerPaddingSizes(sizes) {
+			return sizes
+		}
+	}
+	if scheme := getDefaultPaddingScheme(); scheme != nil {
+		if sizes := scheme.GenerateRecordPayloadSizes(serverPaddingSizeIndex); validServerPaddingSizes(sizes) {
+			return sizes
+		}
+	}
+	return nil
+}
+
+func estimatePaddingWaste(total int, sizes []int) (int64, bool) {
+	remain := total
+	var waste int64
+	for _, size := range sizes {
+		if size == CheckMark {
+			if remain == 0 {
+				break
+			}
+			continue
+		}
+		if size <= 7 || size >= 8192 {
+			return 0, false
+		}
+		if remain > size {
+			remain -= size
+		} else if remain > 0 {
+			if pad := size - remain - 7; pad > 0 {
+				waste += int64(pad + 7)
+			}
+			remain = 0
+		} else {
+			waste += int64(size + 7)
+		}
+	}
+	return waste, true
+}
+
+func (s *session) writeServerResponsePadding(sid uint32, payload buf.MultiBuffer) (bool, error) {
+	sizes := s.serverResponsePaddingSizes()
+	if len(sizes) == 0 {
+		return false, nil
+	}
+	waste, ok := estimatePaddingWaste(int(7+payload.Len()), sizes)
+	if !ok || waste <= 0 || waste > s.serverPaddingBudget {
+		return false, nil
+	}
+	hdr := buf.New()
+	p := hdr.Extend(7)
+	p[0] = cmdPSH
+	binary.BigEndian.PutUint32(p[1:5], sid)
+	binary.BigEndian.PutUint16(p[5:7], uint16(payload.Len()))
+	combined := make(buf.MultiBuffer, 0, len(payload)+1)
+	combined = append(combined, hdr)
+	combined = append(combined, payload...)
+	if err := s.writePacketWithSizes(combined, sizes); err != nil {
+		return true, err
+	}
+	s.serverPaddingBudget -= waste
+	return true, nil
 }
 
 func (s *session) writePSHUnpadded(sid uint32, payload buf.MultiBuffer) error {
@@ -670,6 +767,8 @@ func (s *session) readLoop(ctx context.Context) error {
 						}
 					case "padding-md5":
 						s.clientPaddingMD5 = strings.ToLower(kv[1])
+					case "server-padding":
+						s.clientServerPadding = kv[1] == "1"
 					}
 				}
 			}

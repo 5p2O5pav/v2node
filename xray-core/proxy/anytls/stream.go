@@ -67,14 +67,19 @@ type stream struct {
 
 	// initialized is owned by the session read loop.
 	initialized bool
+
+	// serverPaddingRemaining limits trigger padding for server responses to
+	// this stream. It is owned by the stream's pumpRawToSession goroutine.
+	serverPaddingRemaining int
 }
 
 func newStream(sid uint32, link *transport.Link, s *session) *stream {
 	st := &stream{
-		sid:  sid,
-		sess: s,
-		link: link,
-		done: make(chan struct{}),
+		sid:                    sid,
+		sess:                   s,
+		link:                   link,
+		done:                   make(chan struct{}),
+		serverPaddingRemaining: 2,
 	}
 	st.queue = newMemoryQueue(
 		s.limits.MaxStreamQueueBytes,
@@ -279,7 +284,12 @@ func (s *session) pumpRawToSession(st *stream, link *transport.Link) {
 		if mb.IsEmpty() {
 			continue
 		}
-		if err := s.enqueueStreamData(st.sid, mb, s.isClient); err != nil {
+		pad := s.isClient
+		if !s.isClient && s.clientServerPadding && st.serverPaddingRemaining > 0 {
+			pad = true
+			st.serverPaddingRemaining--
+		}
+		if err := s.enqueueStreamData(st.sid, mb, pad); err != nil {
 			return
 		}
 	}

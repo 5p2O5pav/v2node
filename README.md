@@ -19,7 +19,7 @@ GOEXPERIMENT=jsonv2 go build -v -o build_assets/v2node -trimpath -ldflags "-X 'g
 
 ## 发布版本
 
-在 GitHub 仓库的 Releases 页面创建并发布一个 Release，标签格式为 `vX.Y.Z`（例如 `v1.0.0`）。发布后 `.github/workflows/release.yml` 会自动构建各平台版本、生成校验文件并上传到该 Release，安装脚本默认下载最新 Release。
+在 GitHub 仓库的 Releases 页面创建并发布一个 Release，标签格式为 `vX.Y.Z`（例如 `v1.0.0`）。发布后 `.github/workflows/release.yml` 会自动构建各平台版本、生成校验文件并上传到该 Release，安装脚本默认下载最新 Release。普通 push 和 PR 不会触发打包，只有发布 Release 才会运行构建。
 
 ## Stars 增长记录
 

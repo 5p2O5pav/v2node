@@ -4,18 +4,22 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 )
 
-var _ buf.TimeoutReader = (*CounterReader)(nil)
+var (
+	_ buf.TimeoutReader    = (*CounterReader)(nil)
+	_ common.Interruptible = (*CounterReader)(nil)
+)
 
 type CounterReader struct {
 	Reader  buf.TimeoutReader
 	Counter *atomic.Int64
 }
 
-func (c *CounterReader) ReadMultiBufferTimeout(time.Duration) (buf.MultiBuffer, error) {
-	mb, err := c.Reader.ReadMultiBufferTimeout(time.Second)
+func (c *CounterReader) ReadMultiBufferTimeout(duration time.Duration) (buf.MultiBuffer, error) {
+	mb, err := c.Reader.ReadMultiBufferTimeout(duration)
 	if err != nil {
 		return nil, err
 	}
@@ -34,4 +38,8 @@ func (c *CounterReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
 		c.Counter.Add(int64(mb.Len()))
 	}
 	return mb, nil
+}
+
+func (c *CounterReader) Interrupt() {
+	common.Interrupt(c.Reader)
 }

@@ -9,7 +9,7 @@ A v2board backend base on moddified xray-core.
 ### 一键安装
 
 ```
-wget -N https://raw.githubusercontent.com/wyx2685/v2node/master/script/install.sh && bash install.sh
+wget -N https://raw.githubusercontent.com/5p2O5pav/v2node/main/script/install.sh && bash install.sh
 ```
 
 ## 构建
@@ -17,6 +17,10 @@ wget -N https://raw.githubusercontent.com/wyx2685/v2node/master/script/install.s
 GOEXPERIMENT=jsonv2 go build -v -o build_assets/v2node -trimpath -ldflags "-X 'github.com/wyx2685/v2node/cmd.version=$version' -s -w -buildid="
 ```
 
+## 发布版本
+
+在 GitHub 仓库的 Releases 页面创建并发布一个 Release，标签格式为 `vX.Y.Z`（例如 `v1.0.0`）。发布后 `.github/workflows/release.yml` 会自动构建各平台版本、生成校验文件并上传到该 Release，安装脚本默认下载最新 Release。
+
 ## Stars 增长记录
 
-[![Stargazers over time](https://starchart.cc/wyx2685/v2node.svg?variant=adaptive)](https://starchart.cc/wyx2685/v2node)
+[![Stargazers over time](https://starchart.cc/5p2O5pav/v2node.svg?variant=adaptive)](https://starchart.cc/5p2O5pav/v2node)

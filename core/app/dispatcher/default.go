@@ -93,9 +93,7 @@ func (r *cachedReader) Interrupt() {
 		r.cache = buf.ReleaseMulti(r.cache)
 	}
 	r.Unlock()
-	if p, ok := r.reader.(*pipe.Reader); ok {
-		p.Interrupt()
-	}
+	common.Interrupt(r.reader)
 }
 
 // DefaultDispatcher is a default implementation of Dispatcher.
@@ -388,9 +386,16 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 
 		ts := t.GetCounter(user.Email)
 		downcounter := &counter.XrayTrafficCounter{V: &ts.DownCounter}
-		outbound.Reader = &CounterReader{
-			Reader:  &buf.TimeoutWrapperReader{Reader: outbound.Reader},
-			Counter: &ts.UpCounter,
+		if reader, ok := outbound.Reader.(buf.TimeoutReader); ok {
+			outbound.Reader = &CounterReader{
+				Reader:  reader,
+				Counter: &ts.UpCounter,
+			}
+		} else {
+			outbound.Reader = &CounterReader{
+				Reader:  &buf.TimeoutWrapperReader{Reader: outbound.Reader},
+				Counter: &ts.UpCounter,
+			}
 		}
 		outbound.Writer = &dispatcher.SizeStatWriter{
 			Counter: downcounter,

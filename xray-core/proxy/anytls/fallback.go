@@ -7,12 +7,14 @@ import (
 	"io"
 	"mime"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -53,10 +55,11 @@ var knownHTTPMethods = map[string]struct{}{
 }
 
 type fallbackHandler struct {
-	mode      string
-	staticDir string
-	index     string
-	localAddr string
+	mode           string
+	staticDir      string
+	index          string
+	localAddr      string
+	proxyTransport *http.Transport
 }
 
 func newFallbackHandler(cfg *FallbackConfig) (*fallbackHandler, error) {
@@ -99,6 +102,16 @@ func newFallbackHandler(cfg *FallbackConfig) (*fallbackHandler, error) {
 			return nil, fmt.Errorf("anytls fallback: invalid LocalAddr port %q", cfg.LocalAddr)
 		}
 		h.localAddr = cfg.LocalAddr
+		protocols := new(http.Protocols)
+		protocols.SetHTTP1(true)
+		h.proxyTransport = &http.Transport{
+			Proxy:                 nil,
+			DialContext:           (&net.Dialer{Timeout: proxyDialTimeout, KeepAlive: 30 * time.Second}).DialContext,
+			Protocols:             protocols,
+			MaxIdleConnsPerHost:   16,
+			IdleConnTimeout:       60 * time.Second,
+			ResponseHeaderTimeout: 60 * time.Second,
+		}
 	}
 	return h, nil
 }
@@ -293,6 +306,10 @@ func writeNginxError(conn net.Conn, spec nginxPageSpec, headOnly bool) error {
 }
 
 func (h *fallbackHandler) Handle(conn net.Conn, prefix []byte) error {
+	if looksLikeHTTP2(prefix) {
+		_ = conn.SetReadDeadline(time.Time{})
+		return h.handleHTTP2(conn, prefix)
+	}
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	stream := &prefixStream{conn: conn, prefix: prefix}
 
@@ -418,20 +435,25 @@ func decodeStaticPath(target string) (string, error) {
 	return decoded, nil
 }
 
-func (h *fallbackHandler) serveStatic(conn net.Conn, target string, headOnly bool) error {
+type staticResolution struct {
+	file        *os.File
+	info        os.FileInfo
+	contentType string
+	useDefault  bool
+	errPage     *nginxPageSpec
+}
+
+func (h *fallbackHandler) resolveStatic(target string) staticResolution {
 	decoded, derr := decodeStaticPath(target)
 	if derr != nil {
 		if errors.Is(derr, errForbiddenPath) {
-			_ = writeNginxError(conn, pageForbidden, headOnly)
-		} else {
-			_ = writeNginxError(conn, pageBadRequest, headOnly)
+			return staticResolution{errPage: &pageForbidden}
 		}
-		return nil
+		return staticResolution{errPage: &pageBadRequest}
 	}
 	clean := path.Clean(decoded)
 	if !strings.HasPrefix(clean, "/") {
-		_ = writeNginxError(conn, pageForbidden, headOnly)
-		return nil
+		return staticResolution{errPage: &pageForbidden}
 	}
 	if decoded == "/" || strings.HasSuffix(decoded, "/") || clean == "/" {
 		clean = path.Join(clean, h.index)
@@ -439,89 +461,265 @@ func (h *fallbackHandler) serveStatic(conn net.Conn, target string, headOnly boo
 
 	if h.staticDir == "" {
 		if clean == "/"+h.index || clean == "/index.html" {
-			return writeResponse(conn, 200, "OK", "text/html", int64(len(defaultFallbackHTML)), defaultFallbackHTML, headOnly)
+			return staticResolution{contentType: "text/html", useDefault: true}
 		}
-		_ = writeNginxError(conn, pageNotFound, headOnly)
-		return nil
+		return staticResolution{errPage: &pageNotFound}
 	}
 
 	root, err := filepath.Abs(h.staticDir)
 	if err != nil {
-		_ = writeNginxError(conn, pageInternalError, headOnly)
-		return nil
+		return staticResolution{errPage: &pageInternalError}
 	}
 	filePath := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(clean, "/")))
 	if !pathWithinRoot(root, filePath) {
-		_ = writeNginxError(conn, pageForbidden, headOnly)
-		return nil
+		return staticResolution{errPage: &pageForbidden}
 	}
-
 	f, err := os.Open(filePath)
 	if err != nil {
 		isRootIndex := clean == "/"+h.index || clean == "/index.html"
 		if isRootIndex && os.IsNotExist(err) {
-			return writeResponse(conn, 200, "OK", "text/html", int64(len(defaultFallbackHTML)), defaultFallbackHTML, headOnly)
+			return staticResolution{contentType: "text/html", useDefault: true}
 		}
 		switch {
 		case os.IsPermission(err):
-			_ = writeNginxError(conn, pageForbidden, headOnly)
+			return staticResolution{errPage: &pageForbidden}
 		case os.IsNotExist(err):
-			_ = writeNginxError(conn, pageNotFound, headOnly)
+			return staticResolution{errPage: &pageNotFound}
 		default:
-			_ = writeNginxError(conn, pageInternalError, headOnly)
+			return staticResolution{errPage: &pageInternalError}
 		}
-		return nil
 	}
 	info, err := f.Stat()
 	if err == nil && info.IsDir() {
 		_ = f.Close()
 		filePath = filepath.Join(filePath, h.index)
 		if !pathWithinRoot(root, filePath) {
-			_ = writeNginxError(conn, pageForbidden, headOnly)
-			return nil
+			return staticResolution{errPage: &pageForbidden}
 		}
 		f, err = os.Open(filePath)
 		if err != nil {
 			switch {
 			case os.IsPermission(err):
-				_ = writeNginxError(conn, pageForbidden, headOnly)
+				return staticResolution{errPage: &pageForbidden}
 			case os.IsNotExist(err):
-				_ = writeNginxError(conn, pageNotFound, headOnly)
+				return staticResolution{errPage: &pageNotFound}
 			default:
-				_ = writeNginxError(conn, pageInternalError, headOnly)
+				return staticResolution{errPage: &pageInternalError}
 			}
-			return nil
 		}
 		if info, err = f.Stat(); err != nil || info.IsDir() {
 			_ = f.Close()
-			_ = writeNginxError(conn, pageNotFound, headOnly)
-			return nil
+			return staticResolution{errPage: &pageNotFound}
 		}
 	}
 	if err != nil {
 		_ = f.Close()
-		_ = writeNginxError(conn, pageInternalError, headOnly)
-		return nil
+		return staticResolution{errPage: &pageInternalError}
 	}
-	defer f.Close()
-
 	if !pathWithinRootResolved(root, filePath) {
-		_ = writeNginxError(conn, pageForbidden, headOnly)
-		return nil
+		_ = f.Close()
+		return staticResolution{errPage: &pageForbidden}
 	}
 	contentType := mime.TypeByExtension(strings.ToLower(filepath.Ext(filePath)))
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
-	if err := writeResponse(conn, 200, "OK", contentType, info.Size(), nil, headOnly); err != nil {
+	return staticResolution{file: f, info: info, contentType: contentType}
+}
+
+func (h *fallbackHandler) serveStatic(conn net.Conn, target string, headOnly bool) error {
+	res := h.resolveStatic(target)
+	if res.errPage != nil {
+		_ = writeNginxError(conn, *res.errPage, headOnly)
+		return nil
+	}
+	if res.useDefault {
+		return writeResponse(conn, 200, "OK", "text/html", int64(len(defaultFallbackHTML)), defaultFallbackHTML, headOnly)
+	}
+	if res.file == nil {
+		_ = writeNginxError(conn, pageInternalError, headOnly)
+		return nil
+	}
+	defer res.file.Close()
+	if err := writeResponse(conn, 200, "OK", res.contentType, res.info.Size(), nil, headOnly); err != nil {
 		return nil
 	}
 	if headOnly {
 		return nil
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(proxyIdleTimeout))
-	_, _ = io.Copy(conn, f)
+	_, _ = io.Copy(conn, res.file)
 	return nil
+}
+
+func looksLikeHTTP2(prefix []byte) bool {
+	return len(prefix) >= 4 && string(prefix[:4]) == "PRI "
+}
+
+type closeNotifyConn struct {
+	net.Conn
+	once    sync.Once
+	onClose func()
+}
+
+func (c *closeNotifyConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.onClose)
+	return err
+}
+
+type singleConnListener struct {
+	conn      net.Conn
+	addr      net.Addr
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func newSingleConnListener(conn net.Conn) *singleConnListener {
+	return &singleConnListener{
+		conn: conn,
+		addr: conn.LocalAddr(),
+		done: make(chan struct{}),
+	}
+}
+
+func (l *singleConnListener) Accept() (net.Conn, error) {
+	if l.conn != nil {
+		conn := l.conn
+		l.conn = nil
+		return &closeNotifyConn{Conn: conn, onClose: l.finish}, nil
+	}
+	<-l.done
+	return nil, net.ErrClosed
+}
+
+func (l *singleConnListener) Close() error {
+	l.finish()
+	return nil
+}
+
+func (l *singleConnListener) Addr() net.Addr {
+	return l.addr
+}
+
+func (l *singleConnListener) finish() {
+	l.closeOnce.Do(func() { close(l.done) })
+}
+
+func (h *fallbackHandler) handleHTTP2(conn net.Conn, prefix []byte) error {
+	wrapped := &prefixedConn{Conn: conn, prefix: prefix}
+	listener := newSingleConnListener(wrapped)
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	server := &http.Server{
+		Handler:           http.HandlerFunc(h.serveHTTP2),
+		Protocols:         protocols,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    maxHTTPHeaders,
+	}
+	_ = server.Serve(listener)
+	return nil
+}
+
+func (h *fallbackHandler) writeH2Body(w http.ResponseWriter, method string, status int, contentType string, body []byte) {
+	hdr := w.Header()
+	hdr.Set("Server", "nginx")
+	hdr.Set("Content-Type", contentType)
+	hdr.Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	if method != "HEAD" {
+		_, _ = w.Write(body)
+	}
+}
+
+func (h *fallbackHandler) writeH2Error(w http.ResponseWriter, method string, spec nginxPageSpec) {
+	h.writeH2Body(w, method, spec.status, "text/html", nginxPageBody(spec))
+}
+
+func (h *fallbackHandler) serveHTTP2(w http.ResponseWriter, r *http.Request) {
+	if h.mode == fallbackModeProxy {
+		h.h2Proxy(w, r)
+		return
+	}
+	if r.Method != "GET" && r.Method != "HEAD" {
+		h.writeH2Error(w, r.Method, pageNotAllowed)
+		return
+	}
+	res := h.resolveStatic(r.RequestURI)
+	if res.errPage != nil {
+		h.writeH2Error(w, r.Method, *res.errPage)
+		return
+	}
+	if res.useDefault {
+		h.writeH2Body(w, r.Method, 200, "text/html", defaultFallbackHTML)
+		return
+	}
+	if res.file == nil {
+		h.writeH2Error(w, r.Method, pageInternalError)
+		return
+	}
+	defer res.file.Close()
+	w.Header().Set("Server", "nginx")
+	w.Header().Set("Content-Type", res.contentType)
+	w.Header().Set("Content-Length", strconv.FormatInt(res.info.Size(), 10))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != "HEAD" {
+		_, _ = io.Copy(w, res.file)
+	}
+}
+
+func isHopByHopHeader(name string) bool {
+	switch strings.ToLower(name) {
+	case "connection", "proxy-connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade":
+		return true
+	}
+	return false
+}
+
+func removeHopByHopHeaders(h http.Header) {
+	for k := range h {
+		if isHopByHopHeader(k) {
+			h.Del(k)
+		}
+	}
+}
+
+func (h *fallbackHandler) h2Proxy(w http.ResponseWriter, r *http.Request) {
+	outReq := r.Clone(r.Context())
+	outReq.RequestURI = ""
+	outReq.URL.Scheme = "http"
+	outReq.URL.Host = h.localAddr
+	outReq.Host = r.Host
+	outReq.Close = false
+	removeHopByHopHeaders(outReq.Header)
+	resp, err := h.proxyTransport.RoundTrip(outReq)
+	if err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			h.writeH2Error(w, r.Method, pageGatewayTimeout)
+		} else {
+			h.writeH2Error(w, r.Method, pageBadGateway)
+		}
+		return
+	}
+	defer resp.Body.Close()
+	for k, values := range resp.Header {
+		if isHopByHopHeader(k) {
+			continue
+		}
+		for _, v := range values {
+			w.Header().Add(k, v)
+		}
+	}
+	if w.Header().Get("Server") == "" {
+		w.Header().Set("Server", "nginx")
+	}
+	w.WriteHeader(resp.StatusCode)
+	if r.Method != "HEAD" {
+		_, _ = io.Copy(w, resp.Body)
+	}
 }
 
 func pathWithinRoot(root, candidate string) bool {

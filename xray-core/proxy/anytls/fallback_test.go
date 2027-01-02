@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -238,4 +240,118 @@ func TestPreTLSSniff(t *testing.T) {
 	}
 	_ = conn.Close()
 	_ = clientConn3.Close()
+}
+
+func startH2FallbackServer(t *testing.T, h *fallbackHandler) (string, func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				_ = h.handleHTTP2(c, nil)
+			}(conn)
+		}
+	}()
+	return ln.Addr().String(), func() { _ = ln.Close() }
+}
+
+func h2Client() (*http.Client, *http.Transport) {
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	tr := &http.Transport{Protocols: protocols}
+	return &http.Client{Transport: tr, Timeout: 3 * time.Second}, tr
+}
+
+func TestFallbackHTTP2Static(t *testing.T) {
+	if httpRequestStart([]byte("PRI * HTTP/2.0")) != httpStartHTTP || !looksLikeHTTP2([]byte("PRI * HTTP/2.0")) {
+		t.Fatal("HTTP/2 preface not recognized as HTTP")
+	}
+	h, err := newFallbackHandler(&FallbackConfig{Enabled: true, Mode: "static"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, closeServer := startH2FallbackServer(t, h)
+	defer closeServer()
+	client, tr := h2Client()
+	defer tr.CloseIdleConnections()
+
+	resp, err := client.Get("http://" + addr + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.ProtoMajor != 2 {
+		t.Fatalf("expected HTTP/2, got %s", resp.Proto)
+	}
+	if resp.StatusCode != 200 || resp.Header.Get("Server") != "nginx" || !bytes.Contains(body, []byte("Welcome to nginx!")) {
+		t.Fatalf("unexpected h2 static response: status=%d server=%q body=%q", resp.StatusCode, resp.Header.Get("Server"), body)
+	}
+
+	resp, err = client.Get("http://" + addr + "/missing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.ProtoMajor != 2 || resp.StatusCode != 404 || !bytes.Contains(body, []byte("404 Not Found")) {
+		t.Fatalf("unexpected h2 404: status=%d body=%q", resp.StatusCode, body)
+	}
+}
+
+func TestFallbackHTTP2Proxy(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Backend", "ok")
+		_, _ = w.Write([]byte("h2-backend:" + r.URL.Path))
+	}))
+	defer backend.Close()
+	addrBackend := strings.TrimPrefix(backend.URL, "http://")
+	h, err := newFallbackHandler(&FallbackConfig{Enabled: true, Mode: "proxy", LocalAddr: addrBackend})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, closeServer := startH2FallbackServer(t, h)
+	defer closeServer()
+	client, tr := h2Client()
+	defer tr.CloseIdleConnections()
+
+	resp, err := client.Get("http://" + addr + "/hello?x=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.ProtoMajor != 2 || resp.StatusCode != 200 || string(body) != "h2-backend:/hello" || resp.Header.Get("X-Backend") != "ok" {
+		t.Fatalf("unexpected h2 proxy response: proto=%s status=%d body=%q headers=%v", resp.Proto, resp.StatusCode, body, resp.Header)
+	}
+
+	// Closed local port should return nginx 502 over h2.
+	closedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadAddr := closedLn.Addr().String()
+	_ = closedLn.Close()
+	h2, err := newFallbackHandler(&FallbackConfig{Enabled: true, Mode: "proxy", LocalAddr: deadAddr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr2, closeServer2 := startH2FallbackServer(t, h2)
+	defer closeServer2()
+	resp, err = client.Get("http://" + addr2 + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.ProtoMajor != 2 || resp.StatusCode != 502 || !bytes.Contains(body, []byte("502 Bad Gateway")) {
+		t.Fatalf("unexpected h2 502: status=%d body=%q", resp.StatusCode, body)
+	}
 }

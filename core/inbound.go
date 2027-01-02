@@ -153,7 +153,7 @@ func buildInbound(nodeInfo *panel.NodeInfo, tag string) (*core.InboundHandlerCon
 				tlsSettings.ALPN = alpnList
 			} else if nodeInfo.Type == "anytls" {
 				if fallback, _ := buildAnyTLSFallback(nodeInfo); fallback != nil {
-					alpnList := &coreConf.StringList{"http/1.1"}
+					alpnList := &coreConf.StringList{"h2", "http/1.1"}
 					tlsSettings.ALPN = alpnList
 				}
 			}

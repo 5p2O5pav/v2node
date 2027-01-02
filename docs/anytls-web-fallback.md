@@ -69,9 +69,10 @@ v2node 的 AnyTLS 入站在 **TCP + TLS** 模式下支持 Web 回落：当非 An
 }
 ```
 
-- v2node 完成 TLS 解密后，将合法 HTTP/1.x 请求原样反向代理到 `LocalAddr`。
-- 本地端口收到的是明文 HTTP 请求，不重新建立 TLS，不重写 HTTP 头。
-- 支持 WebSocket Upgrade 等基于 HTTP/1.1 的原始转发。
+- v2node 完成 TLS 解密后，将合法 HTTP 请求反向代理到 `LocalAddr`。
+- 本地端口收到的是明文 HTTP/1.1 请求，不重新建立 TLS。
+- HTTP/1.1 请求按原始字节转发，支持 WebSocket Upgrade 等基于 HTTP/1.1 的升级行为。
+- HTTP/2 请求由回落层解析后转换为本地 HTTP/1.1 请求转发，并保留请求/响应状态与主要头部。
 - 本地端口不可达返回 nginx `502 Bad Gateway`；连接超时返回 `504 Gateway Time-out`。
 - `LocalAddr` 必填，格式为 `host:port`，端口不能等于当前节点监听端口（避免自环）。
 
@@ -98,12 +99,13 @@ v2node 的 AnyTLS 入站在 **TCP + TLS** 模式下支持 Web 回落：当非 An
 
 ### 非 AnyTLS 的 HTTPS 访问
 
-TLS 握手完成后，v2node 判断连接不是 AnyTLS 认证头：
+TLS 握手完成后，v2node 判断连接不是 AnyTLS 认证头（支持 HTTP/1.1 与 HTTP/2）：
 
-- 合法 HTTP/1.x 请求 → 按 `Mode` 进入静态文件或本地端口代理；
+- 合法 HTTP/1.1 请求 → 按 `Mode` 进入静态文件或本地端口代理；
+- 合法 HTTP/2 请求（`PRI * HTTP/2.0` 前言，包括 TLS ALPN 协商为 `h2`）→ 按 `Mode` 进入静态文件或本地端口代理；
 - 其他未知应用数据 → 返回 nginx `400 Bad Request` 页面并关闭。
 
-启用回落时，AnyTLS TLS 入站会将 ALPN 固定为 `http/1.1`，以便普通 HTTPS 客户端（浏览器、curl 等）走 HTTP/1.1 回落；AnyTLS 客户端即使协商 HTTP/1.1 也不影响 AnyTLS 协议本身。
+启用回落时，AnyTLS TLS 入站的 ALPN 配置为 `h2`、`http/1.1`；静态回落在两种协议下均返回 nginx 风格页面，代理模式兼容 HTTP/1.1 与 HTTP/2 访问。AnyTLS 客户端即使协商 h2/http1.1 也不影响 AnyTLS 协议本身。
 
 ### 明文 HTTP 访问 TLS 端口
 

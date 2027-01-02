@@ -28,6 +28,18 @@ message ServerConfig {
   // Optional idle timeout for UDP/UoT streams in seconds. Zero uses the
   // built-in default of 120 seconds.
   uint32 udp_idle_timeout = 9;
+  // Optional Web fallback configuration for non-AnyTLS connections.
+  FallbackConfig fallback = 10;
+}
+
+// FallbackConfig controls nginx-like fallback behavior on AnyTLS TCP+TLS
+// inbounds. Zero/disabled keeps the legacy behavior.
+message FallbackConfig {
+  bool enabled = 1;
+  string mode = 2; // "static" or "proxy"
+  string static_dir = 3;
+  string index = 4;
+  string local_addr = 5;
 }
 
 message ClientConfig {

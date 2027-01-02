@@ -138,7 +138,7 @@ func buildInbound(nodeInfo *panel.NodeInfo, tag string) (*core.InboundHandlerCon
 				in.StreamSetting = &coreConf.StreamConfig{}
 			}
 			in.StreamSetting.Security = "tls"
-			in.StreamSetting.TLSSettings = &coreConf.TLSConfig{
+			tlsSettings := &coreConf.TLSConfig{
 				Certs: []*coreConf.TLSCertConfig{
 					{
 						CertFile:     nodeInfo.Common.CertInfo.CertFile,
@@ -150,8 +150,14 @@ func buildInbound(nodeInfo *panel.NodeInfo, tag string) (*core.InboundHandlerCon
 			}
 			if nodeInfo.Type == "hysteria2" || nodeInfo.Type == "tuic" {
 				alpnList := &coreConf.StringList{"h3"}
-				in.StreamSetting.TLSSettings.ALPN = alpnList
+				tlsSettings.ALPN = alpnList
+			} else if nodeInfo.Type == "anytls" {
+				if fallback, _ := buildAnyTLSFallback(nodeInfo); fallback != nil {
+					alpnList := &coreConf.StringList{"http/1.1"}
+					tlsSettings.ALPN = alpnList
+				}
 			}
+			in.StreamSetting.TLSSettings = tlsSettings
 		}
 	case panel.Reality:
 		if in.StreamSetting == nil {
@@ -489,12 +495,86 @@ func buildTuic(nodeInfo *panel.NodeInfo, inbound *coreConf.InboundDetourConfig) 
 	return nil
 }
 
+func buildAnyTLSFallback(nodeInfo *panel.NodeInfo) (*coreConf.AnyTLSFallbackConfig, error) {
+	if nodeInfo.Type != "anytls" || nodeInfo.Common == nil || nodeInfo.Security != panel.Tls || nodeInfo.Common.Network != "tcp" {
+		return nil, nil
+	}
+	cfg := nodeInfo.AnyTLSFallback
+	if cfg != nil && !cfg.Enabled {
+		return nil, nil
+	}
+	mode := "static"
+	staticDir := "/var/www/anytls-fallback"
+	index := "index.html"
+	localAddr := ""
+	if cfg != nil {
+		mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
+		if mode == "" {
+			if cfg.LocalAddr != "" {
+				return nil, errors.New("AnyTLSFallback: Mode is required when LocalAddr is configured")
+			}
+			mode = "static"
+		}
+		staticDir = cfg.StaticDir
+		index = cfg.Index
+		localAddr = cfg.LocalAddr
+	}
+	switch mode {
+	case "static":
+		if localAddr != "" {
+			return nil, errors.New("AnyTLSFallback: LocalAddr is only valid in proxy mode")
+		}
+		if staticDir == "" {
+			staticDir = "/var/www/anytls-fallback"
+		}
+		if index == "" {
+			index = "index.html"
+		}
+		if strings.ContainsAny(index, "/\\") || index == "." || index == ".." || strings.ContainsRune(index, '\x00') {
+			return nil, fmt.Errorf("AnyTLSFallback: invalid Index %q", index)
+		}
+		return &coreConf.AnyTLSFallbackConfig{
+			Enabled:   true,
+			Mode:      "static",
+			StaticDir: staticDir,
+			Index:     index,
+		}, nil
+	case "proxy":
+		if (cfg != nil && cfg.StaticDir != "") || (cfg != nil && cfg.Index != "") {
+			return nil, errors.New("AnyTLSFallback: StaticDir/Index are only valid in static mode")
+		}
+		host, portStr, err := net.SplitHostPort(localAddr)
+		if err != nil || host == "" {
+			return nil, fmt.Errorf("AnyTLSFallback: invalid LocalAddr %q", localAddr)
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port <= 0 || port > 65535 {
+			return nil, fmt.Errorf("AnyTLSFallback: invalid LocalAddr port %q", localAddr)
+		}
+		if port == nodeInfo.Common.ServerPort {
+			return nil, errors.New("AnyTLSFallback: LocalAddr port must not equal the node listening port")
+		}
+		return &coreConf.AnyTLSFallbackConfig{
+			Enabled:   true,
+			Mode:      "proxy",
+			LocalAddr: localAddr,
+		}, nil
+	default:
+		return nil, fmt.Errorf("AnyTLSFallback: unsupported Mode %q", cfg.Mode)
+	}
+}
+
 func buildAnyTLS(nodeInfo *panel.NodeInfo, inbound *coreConf.InboundDetourConfig) error {
 	inbound.Protocol = "anytls"
 	v := nodeInfo.Common
+	fallback, err := buildAnyTLSFallback(nodeInfo)
+	if err != nil {
+		return err
+	}
 	settings := &coreConf.AnyTLSServerConfig{
 		PaddingScheme:  v.PaddingScheme,
 		UDPIdleTimeout: v.UDPIdleTimeout,
+		Fallback:       fallback,
 	}
 	t := coreConf.TransportProtocol(v.Network)
 	inbound.StreamSetting = &coreConf.StreamConfig{Network: &t}

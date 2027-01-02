@@ -22,13 +22,22 @@ type LogConfig struct {
 	Access string `mapstructure:"Access"`
 }
 
+type AnyTLSFallbackConfig struct {
+	Enabled   *bool  `mapstructure:"Enabled"`
+	Mode      string `mapstructure:"Mode"`
+	StaticDir string `mapstructure:"StaticDir"`
+	Index     string `mapstructure:"Index"`
+	LocalAddr string `mapstructure:"LocalAddr"`
+}
+
 type NodeConfig struct {
-	APIHost        string `mapstructure:"ApiHost"`
-	NodeID         int    `mapstructure:"NodeID"`
-	Key            string `mapstructure:"ApiKey"`
-	Timeout        int    `mapstructure:"Timeout"`
-	RetryCount     *int   `mapstructure:"RetryCount"`
-	UDPIdleTimeout uint32 `mapstructure:"UDPIdleTimeout"` // seconds for AnyTLS UDP/UoT idle reaping; 0 = default 120
+	APIHost        string                `mapstructure:"ApiHost"`
+	NodeID         int                   `mapstructure:"NodeID"`
+	Key            string                `mapstructure:"ApiKey"`
+	Timeout        int                   `mapstructure:"Timeout"`
+	RetryCount     *int                  `mapstructure:"RetryCount"`
+	UDPIdleTimeout uint32                `mapstructure:"UDPIdleTimeout"` // seconds for AnyTLS UDP/UoT idle reaping; 0 = default 120
+	AnyTLSFallback *AnyTLSFallbackConfig `mapstructure:"AnyTLSFallback"`
 }
 
 func New() *Conf {

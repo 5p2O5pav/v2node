@@ -18,6 +18,7 @@ import (
 
 // Listener is an internet.Listener that listens for TCP connections.
 type Listener struct {
+	ctx           context.Context
 	listener      net.Listener
 	tlsConfig     *gotls.Config
 	realityConfig *goreality.Config
@@ -29,6 +30,7 @@ type Listener struct {
 // ListenTCP creates a new Listener based on configurations.
 func ListenTCP(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, handler internet.ConnHandler) (internet.Listener, error) {
 	l := &Listener{
+		ctx:     ctx,
 		addConn: handler,
 	}
 	tcpSettings := streamSettings.ProtocolSettings.(*Config)
@@ -102,10 +104,18 @@ func (v *Listener) keepAccepting() {
 			continue
 		}
 
-		go func() {
+		go func(conn net.Conn) {
+			if filter := internet.RawConnFilterFromContext(v.ctx); filter != nil {
+				var ok bool
+				conn, ok = filter(conn)
+				if !ok || conn == nil {
+					return
+				}
+			}
 			if v.tlsConfig != nil {
 				conn = tls.Server(conn, v.tlsConfig)
 			} else if v.realityConfig != nil {
+				var err error
 				if conn, err = reality.Server(conn, v.realityConfig); err != nil {
 					errors.LogInfo(context.Background(), err.Error())
 					return
@@ -115,7 +125,7 @@ func (v *Listener) keepAccepting() {
 				conn = v.authConfig.Server(conn)
 			}
 			v.addConn(stat.Connection(conn))
-		}()
+		}(conn)
 	}
 }
 

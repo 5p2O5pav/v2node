@@ -12,6 +12,10 @@ A v2board backend base on moddified xray-core.
 wget -N https://raw.githubusercontent.com/5p2O5pav/v2node/main/script/install.sh && bash install.sh
 ```
 
+## 文档
+
+- [AnyTLS Web 回落说明](docs/anytls-web-fallback.md)
+
 ## 构建
 ``` bash
 GOEXPERIMENT=jsonv2 go build -v -o build_assets/v2node -trimpath -ldflags "-X 'github.com/wyx2685/v2node/cmd.version=$version' -s -w -buildid="

@@ -39,6 +39,7 @@ type Server struct {
 	paddingScheme  string
 	limits         Limits
 	budget         *memoryBudget
+	fallback       *fallbackHandler
 }
 
 func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
@@ -60,6 +61,13 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 			UDPIdleTimeout:          time.Duration(config.GetUdpIdleTimeout()) * time.Second,
 		},
 		budget: newGlobalBudget(config.GetGlobalBufferBytes()),
+	}
+	if config.Fallback != nil && config.Fallback.Enabled {
+		fallback, err := newFallbackHandler(config.Fallback)
+		if err != nil {
+			return nil, err
+		}
+		s.fallback = fallback
 	}
 	users := make(map[[32]byte]*protocol.MemoryUser)
 	emailIndex := make(map[string][32]byte)
@@ -86,6 +94,25 @@ func (s *Server) Network() []xnet.Network {
 	return []xnet.Network{xnet.Network_TCP, xnet.Network_UNIX}
 }
 
+// PreTLSSniffFilter returns a raw connection filter for v2node's TCP listener
+// when Web fallback is enabled. It classifies plaintext HTTP and unknown
+// connections before the TLS wrapper runs.
+func (s *Server) PreTLSSniffFilter() func(xnet.Conn) (xnet.Conn, bool) {
+	if s.fallback == nil {
+		return nil
+	}
+	return preTLSSniff
+}
+
+func (s *Server) matchesAuthPrefix(prefix []byte) bool {
+	if len(prefix) < 34 {
+		return false
+	}
+	var sum [32]byte
+	copy(sum[:], prefix[:32])
+	return s.loadStore().users[sum] != nil
+}
+
 func (s *Server) Close() error {
 	s.closeOnce.Do(func() { close(s.stopCh) })
 	return nil
@@ -95,11 +122,26 @@ func (s *Server) Process(ctx context.Context, network xnet.Network, conn stat.Co
 	sessPol := s.policyManager.ForLevel(0)
 	_ = conn.SetReadDeadline(time.Now().Add(sessPol.Timeouts.Handshake))
 
+	var prefix []byte
+	var brConn xnet.Conn = conn
+	if s.fallback != nil {
+		var err error
+		prefix, err = readInitialPrefix(conn, s.matchesAuthPrefix)
+		if err != nil {
+			return errors.New("anytls: read auth").Base(err)
+		}
+		if !s.matchesAuthPrefix(prefix) {
+			_ = conn.SetReadDeadline(time.Time{})
+			return s.fallback.Handle(conn, prefix)
+		}
+		brConn = &prefixedConn{Conn: conn, prefix: prefix}
+	}
+
 	sess := &session{
 		isClient:       false,
 		server:         s,
 		conn:           conn,
-		br:             &buf.BufferedReader{Reader: buf.NewReader(conn)},
+		br:             &buf.BufferedReader{Reader: buf.NewReader(brConn)},
 		bw:             buf.NewBufferedWriter(buf.NewWriter(conn)),
 		streams:        make(map[uint32]*stream),
 		dispatcher:     dispatcher,

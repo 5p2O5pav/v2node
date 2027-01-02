@@ -18,12 +18,14 @@ import (
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/proxy"
+	anytls_proxy "github.com/xtls/xray-core/proxy/anytls"
 	hysteria_proxy "github.com/xtls/xray-core/proxy/hysteria"
 	tuic_proxy "github.com/xtls/xray-core/proxy/tuic"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/hysteria"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tcp"
+	tlsConfig "github.com/xtls/xray-core/transport/internet/tls"
 	tuictransport "github.com/xtls/xray-core/transport/internet/tuic"
 	"github.com/xtls/xray-core/transport/internet/udp"
 	"github.com/xtls/xray-core/transport/pipe"
@@ -149,6 +151,12 @@ func (w *tcpWorker) Start() error {
 	if v, ok := w.proxy.(*tuic_proxy.Inbound); ok {
 		ctx = tuictransport.ContextWithAuthenticator(ctx, v.TUICInboundAuthenticator())
 		ctx = tuictransport.ContextWithServerSettings(ctx, v.TUICInboundSettings())
+	}
+
+	if v, ok := w.proxy.(*anytls_proxy.Server); ok && w.stream != nil && w.stream.ProtocolName == "tcp" && tlsConfig.ConfigFromStreamSettings(w.stream) != nil {
+		if filter := v.PreTLSSniffFilter(); filter != nil {
+			ctx = internet.ContextWithRawConnFilter(ctx, internet.RawConnFilter(filter))
+		}
 	}
 
 	hub, err := internet.ListenTCP(ctx, w.address, w.port, w.stream, func(conn stat.Connection) {

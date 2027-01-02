@@ -426,6 +426,30 @@ generate_v2node_config() {
         local api_key="$3"
 
         mkdir -p /etc/v2node >/dev/null 2>&1
+        mkdir -p /var/www/anytls-fallback
+        cat > /var/www/anytls-fallback/index.html <<'ANYTLS_FALLBACK_HTML'
+<!DOCTYPE html>
+<html>
+<head>
+<title>Welcome to nginx!</title>
+<style>
+html { color-scheme: light dark; }
+body { width: 35em; margin: 0 auto; font-family: Tahoma, Verdana, Arial, sans-serif; }
+</style>
+</head>
+<body>
+<h1>Welcome to nginx!</h1>
+<p>If you see this page, the nginx web server is successfully installed and working. Further configuration is required.</p>
+
+<p>For online documentation and support please refer to
+<a href="http://nginx.org/">nginx.org</a>.<br/>
+Commercial support is available at
+<a href="http://nginx.com/">nginx.com</a>.</p>
+
+<p><em>Thank you for using nginx.</em></p>
+</body>
+</html>
+ANYTLS_FALLBACK_HTML
         cat > /etc/v2node/config.json <<EOF
 {
     "Log": {
@@ -438,7 +462,13 @@ generate_v2node_config() {
             "ApiHost": "${api_host}",
             "NodeID": ${node_id},
             "ApiKey": "${api_key}",
-            "Timeout": 15
+            "Timeout": 15,
+            "AnyTLSFallback": {
+                "Enabled": true,
+                "Mode": "static",
+                "StaticDir": "/var/www/anytls-fallback",
+                "Index": "index.html"
+            }
         }
     ]
 }

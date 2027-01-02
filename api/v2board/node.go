@@ -21,14 +21,23 @@ const (
 	Reality = 2
 )
 
+type AnyTLSFallback struct {
+	Enabled   bool
+	Mode      string
+	StaticDir string
+	Index     string
+	LocalAddr string
+}
+
 type NodeInfo struct {
-	Id           int
-	Type         string
-	Security     int
-	PushInterval time.Duration
-	PullInterval time.Duration
-	Tag          string
-	Common       *CommonNode
+	Id             int
+	Type           string
+	Security       int
+	PushInterval   time.Duration
+	PullInterval   time.Duration
+	Tag            string
+	Common         *CommonNode
+	AnyTLSFallback *AnyTLSFallback
 }
 
 type CommonNode struct {

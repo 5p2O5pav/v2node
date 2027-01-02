@@ -29,6 +29,19 @@ func New(nodes []conf.NodeConfig) (*Node, error) {
 		if err != nil {
 			return nil, err
 		}
+		if node.AnyTLSFallback != nil && info != nil {
+			enabled := true
+			if node.AnyTLSFallback.Enabled != nil {
+				enabled = *node.AnyTLSFallback.Enabled
+			}
+			info.AnyTLSFallback = &panel.AnyTLSFallback{
+				Enabled:   enabled,
+				Mode:      node.AnyTLSFallback.Mode,
+				StaticDir: node.AnyTLSFallback.StaticDir,
+				Index:     node.AnyTLSFallback.Index,
+				LocalAddr: node.AnyTLSFallback.LocalAddr,
+			}
+		}
 		n.controllers[i] = NewController(p, &node, info)
 		n.NodeInfos[i] = info
 	}
